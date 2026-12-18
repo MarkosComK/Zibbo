@@ -9,4 +9,5 @@ test {
     _ = @import("types.zig");
     _ = @import("price_index.zig");
     _ = @import("memory.zig");
+    _ = @import("orderbook.zig");
 }

@@ -2,221 +2,231 @@ const std = @import("std");
 const types = @import("types.zig");
 const PriceLevel = types.PriceLevel;
 const Side = types.Side;
+const Allocator = std.mem.Allocator;
 
-// Maintains an aggregated, sorted view of price levels for one side of the
-// book. Stores (price, size) aggregates only - never slot indices into the
-// slab - so it never needs to know about compact() (see docs/ for the QD
-// comparison: this is the same idea as QD's array-backed RecordBuffer
-// storage, at price-level granularity instead of tick granularity).
+// Aggregated, sorted view of price levels for one side of the book.
+//
+// Stores (price, size, order count) aggregates only - never slot indices into
+// the slab - so compact() never has to touch it.
+//
+// Levels live in a growable array instead of a fixed [1024]PriceLevel:
+// memory is proportional to the number of distinct prices actually in use
+// (a 1k-order book doesn't pay for 80 KB of empty levels), and there is no
+// hard level cap to overflow. Insert/remove are a binary search plus a
+// memmove; for the few hundred levels a real book has this beats a tree on
+// cache locality.
+//
+//   Bids: sorted descending (best = highest = index 0)
+//   Asks: sorted ascending  (best = lowest  = index 0)
 pub const PriceLevelIndex = struct {
-    const MAX_LEVELS = 1024;
-
-    levels: [MAX_LEVELS]PriceLevel,
-    count: usize,
+    levels: std.ArrayList(PriceLevel),
     side: Side,
 
     pub fn init(side: Side) PriceLevelIndex {
-        return .{
-            .levels = undefined,
-            .count = 0,
-            .side = side,
-        };
+        return .{ .levels = .empty, .side = side };
     }
 
-    // Applies a size change at `price`, creating the level if it doesn't
-    // exist yet. Positive delta = size added (new order or size increase),
-    // negative delta = size removed (execution or size decrease).
-    //
-    // count/implied_size are left at 0 for every level: this function's
-    // signature (price, size_delta, time) can't tell a brand-new order
-    // apart from an existing order's size changing, so there isn't enough
-    // information here to track per-level order counts correctly. Left as
-    // a known gap rather than guessed at.
-    pub fn update(self: *PriceLevelIndex, price: i64, size_delta: i64, time: i64) void {
-        const result = self.findIndex(price);
-        if (result.found) {
-            self.levels[result.index].size += size_delta;
-            self.levels[result.index].time = time;
-            if (self.levels[result.index].size <= 0) {
-                self.removeAt(result.index);
-            }
+    pub fn deinit(self: *PriceLevelIndex, gpa: Allocator) void {
+        self.levels.deinit(gpa);
+        self.* = undefined;
+    }
+
+    pub fn ensureTotalCapacity(self: *PriceLevelIndex, gpa: Allocator, n: usize) Allocator.Error!void {
+        try self.levels.ensureTotalCapacity(gpa, n);
+    }
+
+    pub fn count(self: *const PriceLevelIndex) usize {
+        return self.levels.items.len;
+    }
+
+    /// A new order of `size` rests at `price`: level size += size, count += 1.
+    /// Creates the level if needed. The only fallible operation (may grow).
+    pub fn add(self: *PriceLevelIndex, gpa: Allocator, price: i64, size: i64, time: i64) Allocator.Error!void {
+        const r = self.findIndex(price);
+        if (r.found) {
+            const lvl = &self.levels.items[r.index];
+            lvl.size += size;
+            lvl.count += 1;
+            lvl.time = time;
             return;
         }
-        self.insertAt(result.index, .{
+        try self.levels.insert(gpa, r.index, .{
             .price = price,
-            .size = size_delta,
+            .size = size,
             .implied_size = 0,
-            .count = 0,
+            .count = 1,
             .time = time,
         });
     }
 
-    // Removes `size_delta` from the level at `price`, dropping the level
-    // entirely once its size reaches zero. No-op if the price isn't tracked.
-    pub fn remove(self: *PriceLevelIndex, price: i64, size_delta: i64) void {
-        const result = self.findIndex(price);
-        if (!result.found) return;
-        self.levels[result.index].size -= size_delta;
-        if (self.levels[result.index].size <= 0) {
-            self.removeAt(result.index);
+    /// An order already resting at `price` changed size by `size_delta`
+    /// (modify, partial execution). Order count is unchanged.
+    pub fn update(self: *PriceLevelIndex, price: i64, size_delta: i64, time: i64) void {
+        const r = self.findIndex(price);
+        std.debug.assert(r.found);
+        if (!r.found) return;
+        const lvl = &self.levels.items[r.index];
+        lvl.size += size_delta;
+        lvl.time = time;
+        std.debug.assert(lvl.size > 0);
+    }
+
+    /// An order of `size` left `price` (delete, full execution, replace away):
+    /// level size -= size, count -= 1. The level is dropped when its last
+    /// order leaves.
+    pub fn remove(self: *PriceLevelIndex, price: i64, size: i64) void {
+        const r = self.findIndex(price);
+        std.debug.assert(r.found);
+        if (!r.found) return;
+        const lvl = &self.levels.items[r.index];
+        lvl.size -= size;
+        lvl.count -= 1;
+        if (lvl.count == 0) {
+            std.debug.assert(lvl.size == 0);
+            _ = self.levels.orderedRemove(r.index);
         }
     }
 
     pub fn best(self: *const PriceLevelIndex) ?PriceLevel {
-        if (self.count == 0) return null;
-        return self.levels[0];
+        if (self.levels.items.len == 0) return null;
+        return self.levels.items[0];
     }
 
-    // Copies up to `n` levels (and no more than `out` can hold) into `out`,
-    // best price first. Returns how many were written - caller-owned
-    // buffer, no allocation here.
+    /// Copies up to `n` levels (bounded by `out.len`) into `out`, best first.
+    /// Caller-owned buffer, no allocation. Returns how many were written.
     pub fn topN(self: *const PriceLevelIndex, n: usize, out: []PriceLevel) usize {
-        const limit = @min(n, @min(self.count, out.len));
-        for (0..limit) |i| out[i] = self.levels[i];
+        const limit = @min(n, @min(self.levels.items.len, out.len));
+        @memcpy(out[0..limit], self.levels.items[0..limit]);
         return limit;
+    }
+
+    pub fn allocatedBytes(self: *const PriceLevelIndex) usize {
+        return self.levels.capacity * @sizeOf(PriceLevel);
     }
 
     const FindResult = struct { index: usize, found: bool };
 
-    // Binary search over levels[0..count]. Returns the matching index when
-    // `price` is already tracked, otherwise the index it should be inserted
-    // at to keep the array sorted for this side.
+    // Binary search. Returns the matching index when `price` is tracked,
+    // otherwise the insertion point that keeps this side sorted.
     fn findIndex(self: *const PriceLevelIndex, price: i64) FindResult {
+        const items = self.levels.items;
         var lo: usize = 0;
-        var hi: usize = self.count;
+        var hi: usize = items.len;
         while (lo < hi) {
             const mid = lo + (hi - lo) / 2;
-            const mid_price = self.levels[mid].price;
+            const mid_price = items[mid].price;
             if (mid_price == price) return .{ .index = mid, .found = true };
-            if (self.isBetter(mid_price, price)) {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
+            if (self.isBetter(mid_price, price)) lo = mid + 1 else hi = mid;
         }
         return .{ .index = lo, .found = false };
     }
 
-    // Bids sort descending (best/highest price first); asks sort ascending
-    // (best/lowest price first). "isBetter(a, b)" means "a belongs before b".
-    fn isBetter(self: *const PriceLevelIndex, a: i64, b: i64) bool {
+    // "isBetter(a, b)" means "a sorts before b" on this side.
+    inline fn isBetter(self: *const PriceLevelIndex, a: i64, b: i64) bool {
         return switch (self.side) {
             .Buy => a > b,
             .Sell => a < b,
         };
     }
-
-    fn insertAt(self: *PriceLevelIndex, index: usize, level: PriceLevel) void {
-        std.debug.assert(self.count < MAX_LEVELS);
-        var i = self.count;
-        while (i > index) : (i -= 1) {
-            self.levels[i] = self.levels[i - 1];
-        }
-        self.levels[index] = level;
-        self.count += 1;
-    }
-
-    fn removeAt(self: *PriceLevelIndex, index: usize) void {
-        var i = index;
-        while (i + 1 < self.count) : (i += 1) {
-            self.levels[i] = self.levels[i + 1];
-        }
-        self.count -= 1;
-    }
 };
+
+const testing = std.testing;
 
 test "init starts empty" {
     const idx = PriceLevelIndex.init(.Buy);
-    try std.testing.expectEqual(@as(usize, 0), idx.count);
-    try std.testing.expect(idx.best() == null);
+    try testing.expectEqual(@as(usize, 0), idx.count());
+    try testing.expect(idx.best() == null);
 }
 
 test "bids sort descending, best is highest price" {
     var idx = PriceLevelIndex.init(.Buy);
-    idx.update(10000, 5, 1);
-    idx.update(10500, 3, 2);
-    idx.update(9500, 7, 3);
+    defer idx.deinit(testing.allocator);
+    try idx.add(testing.allocator, 10000, 5, 1);
+    try idx.add(testing.allocator, 10500, 3, 2);
+    try idx.add(testing.allocator, 9500, 7, 3);
 
-    try std.testing.expectEqual(@as(usize, 3), idx.count);
-    try std.testing.expectEqual(@as(i64, 10500), idx.levels[0].price);
-    try std.testing.expectEqual(@as(i64, 10000), idx.levels[1].price);
-    try std.testing.expectEqual(@as(i64, 9500), idx.levels[2].price);
-    try std.testing.expectEqual(@as(i64, 10500), idx.best().?.price);
+    try testing.expectEqual(@as(usize, 3), idx.count());
+    try testing.expectEqual(@as(i64, 10500), idx.levels.items[0].price);
+    try testing.expectEqual(@as(i64, 10000), idx.levels.items[1].price);
+    try testing.expectEqual(@as(i64, 9500), idx.levels.items[2].price);
+    try testing.expectEqual(@as(i64, 10500), idx.best().?.price);
 }
 
 test "asks sort ascending, best is lowest price" {
     var idx = PriceLevelIndex.init(.Sell);
-    idx.update(10000, 5, 1);
-    idx.update(10500, 3, 2);
-    idx.update(9500, 7, 3);
+    defer idx.deinit(testing.allocator);
+    try idx.add(testing.allocator, 10000, 5, 1);
+    try idx.add(testing.allocator, 10500, 3, 2);
+    try idx.add(testing.allocator, 9500, 7, 3);
 
-    try std.testing.expectEqual(@as(i64, 9500), idx.levels[0].price);
-    try std.testing.expectEqual(@as(i64, 10000), idx.levels[1].price);
-    try std.testing.expectEqual(@as(i64, 10500), idx.levels[2].price);
-    try std.testing.expectEqual(@as(i64, 9500), idx.best().?.price);
+    try testing.expectEqual(@as(i64, 9500), idx.levels.items[0].price);
+    try testing.expectEqual(@as(i64, 10000), idx.levels.items[1].price);
+    try testing.expectEqual(@as(i64, 10500), idx.levels.items[2].price);
 }
 
-test "update on existing price accumulates size" {
+test "add on existing price accumulates size and count" {
     var idx = PriceLevelIndex.init(.Buy);
-    idx.update(10000, 5, 1);
-    idx.update(10000, 3, 2);
+    defer idx.deinit(testing.allocator);
+    try idx.add(testing.allocator, 10000, 5, 1);
+    try idx.add(testing.allocator, 10000, 3, 2);
 
-    try std.testing.expectEqual(@as(usize, 1), idx.count);
-    try std.testing.expectEqual(@as(i64, 8), idx.levels[0].size);
-    try std.testing.expectEqual(@as(i64, 2), idx.levels[0].time);
+    try testing.expectEqual(@as(usize, 1), idx.count());
+    const lvl = idx.best().?;
+    try testing.expectEqual(@as(i64, 8), lvl.size);
+    try testing.expectEqual(@as(u32, 2), lvl.count);
+    try testing.expectEqual(@as(i64, 2), lvl.time);
 }
 
-test "update draining size to zero removes the level" {
+test "update changes size but not count" {
     var idx = PriceLevelIndex.init(.Buy);
-    idx.update(10000, 5, 1);
-    idx.update(10500, 3, 2);
-    idx.update(10000, -5, 3);
-
-    try std.testing.expectEqual(@as(usize, 1), idx.count);
-    try std.testing.expectEqual(@as(i64, 10500), idx.levels[0].price);
+    defer idx.deinit(testing.allocator);
+    try idx.add(testing.allocator, 10000, 5, 1);
+    idx.update(10000, -2, 2);
+    idx.update(10000, 10, 3);
+    const lvl = idx.best().?;
+    try testing.expectEqual(@as(i64, 13), lvl.size);
+    try testing.expectEqual(@as(u32, 1), lvl.count);
 }
 
-test "remove decrements size and drops level at zero" {
+test "remove drops the level only when its last order leaves" {
     var idx = PriceLevelIndex.init(.Sell);
-    idx.update(10000, 10, 1);
+    defer idx.deinit(testing.allocator);
+    try idx.add(testing.allocator, 10000, 4, 1);
+    try idx.add(testing.allocator, 10000, 6, 2);
 
     idx.remove(10000, 4);
-    try std.testing.expectEqual(@as(usize, 1), idx.count);
-    try std.testing.expectEqual(@as(i64, 6), idx.levels[0].size);
+    try testing.expectEqual(@as(usize, 1), idx.count());
+    try testing.expectEqual(@as(i64, 6), idx.best().?.size);
+    try testing.expectEqual(@as(u32, 1), idx.best().?.count);
 
     idx.remove(10000, 6);
-    try std.testing.expectEqual(@as(usize, 0), idx.count);
-    try std.testing.expect(idx.best() == null);
+    try testing.expectEqual(@as(usize, 0), idx.count());
+    try testing.expect(idx.best() == null);
 }
 
-test "remove on untracked price is a no-op" {
+test "topN copies best-first up to the smaller of n, count and out.len" {
     var idx = PriceLevelIndex.init(.Buy);
-    idx.update(10000, 5, 1);
-    idx.remove(9999, 100);
-    try std.testing.expectEqual(@as(usize, 1), idx.count);
-}
-
-test "topN copies best-first up to the smaller of n and out.len" {
-    var idx = PriceLevelIndex.init(.Buy);
-    idx.update(10000, 5, 1);
-    idx.update(10500, 3, 2);
-    idx.update(9500, 7, 3);
-    idx.update(11000, 1, 4);
+    defer idx.deinit(testing.allocator);
+    try idx.add(testing.allocator, 10000, 5, 1);
+    try idx.add(testing.allocator, 10500, 3, 2);
+    try idx.add(testing.allocator, 9500, 7, 3);
+    try idx.add(testing.allocator, 11000, 1, 4);
 
     var out: [2]PriceLevel = undefined;
-    const written = idx.topN(2, &out);
+    try testing.expectEqual(@as(usize, 2), idx.topN(5, &out));
+    try testing.expectEqual(@as(i64, 11000), out[0].price);
+    try testing.expectEqual(@as(i64, 10500), out[1].price);
 
-    try std.testing.expectEqual(@as(usize, 2), written);
-    try std.testing.expectEqual(@as(i64, 11000), out[0].price);
-    try std.testing.expectEqual(@as(i64, 10500), out[1].price);
+    var big: [10]PriceLevel = undefined;
+    try testing.expectEqual(@as(usize, 4), idx.topN(10, &big));
 }
 
-test "topN is bounded by available levels, not just n" {
-    var idx = PriceLevelIndex.init(.Buy);
-    idx.update(10000, 5, 1);
-
-    var out: [5]PriceLevel = undefined;
-    const written = idx.topN(5, &out);
-
-    try std.testing.expectEqual(@as(usize, 1), written);
+test "many levels: stays sorted with no fixed cap" {
+    var idx = PriceLevelIndex.init(.Sell);
+    defer idx.deinit(testing.allocator);
+    var prng = std.Random.DefaultPrng.init(7);
+    const r = prng.random();
+    for (0..5000) |i| try idx.add(testing.allocator, r.intRangeAtMost(i64, 0, 1_000_000), 1, @intCast(i));
+    const items = idx.levels.items;
+    for (1..items.len) |i| try testing.expect(items[i - 1].price < items[i].price);
 }

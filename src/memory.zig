@@ -23,11 +23,34 @@ pub const MemoryStats = struct {
 // Comparing the two is the point: any gap is allocator overhead, padding,
 // or fragmentation the logical model can't see.
 //
-// Linux only - /proc doesn't exist on macOS or Windows. Callers on other
-// platforms should skip RSS checkpoints and rely on logical stats alone.
+// Linux reads /proc/self/status; macOS asks the kernel via task_info().
+// Other platforms return error.Unsupported - callers should then rely on
+// logical stats alone.
 pub fn readRssKb() !usize {
-    if (builtin.os.tag != .linux) return error.Unsupported;
+    return switch (builtin.os.tag) {
+        .linux => readRssKbLinux(),
+        .macos => (try readDarwinVmInfo()).resident_size / 1024,
+        else => error.Unsupported,
+    };
+}
 
+// macOS "physical footprint": what Activity Monitor's Memory column shows.
+// Closer to "memory this process is responsible for" than RSS, because it
+// excludes clean shared pages and includes compressed memory.
+pub fn readFootprintKb() !usize {
+    if (builtin.os.tag != .macos) return error.Unsupported;
+    return (try readDarwinVmInfo()).phys_footprint / 1024;
+}
+
+fn readDarwinVmInfo() !std.c.task_vm_info_data_t {
+    var info: std.c.task_vm_info_data_t = undefined;
+    var count: std.c.mach_msg_type_number_t = std.c.TASK.VM.INFO_COUNT;
+    const kr = std.c.task_info(std.c.mach_task_self(), std.c.TASK.VM.INFO, @ptrCast(&info), &count);
+    if (kr != 0) return error.TaskInfoFailed;
+    return info;
+}
+
+fn readRssKbLinux() !usize {
     const io = std.Io.Threaded.global_single_threaded.io();
     var file = try std.Io.Dir.openFileAbsolute(io, "/proc/self/status", .{});
     defer file.close(io);
@@ -78,8 +101,8 @@ test "parseVmRssKb fails when VmRSS is missing" {
     try std.testing.expectError(error.VmRssNotFound, parseVmRssKb(status));
 }
 
-test "readRssKb returns a plausible value on Linux" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+test "readRssKb returns a plausible value on Linux and macOS" {
+    if (builtin.os.tag != .linux and builtin.os.tag != .macos) return error.SkipZigTest;
     const kb = try readRssKb();
     try std.testing.expect(kb > 0);
 }
