@@ -27,15 +27,17 @@ print(f"{z['config']['num_symbols']} books x {z['config']['orders_per_symbol']} 
       f"{z['config']['churn_ops_per_symbol']} churn events/book, same event stream on both sides\n")
 
 print("Throughput (ns per event, lower is better)")
-print(f"| phase | Zig | dxFeed total | dxFeed path only | dxFeed model share | Zig faster by |")
-print(f"|---|---:|---:|---:|---:|---:|")
+# "path only" is a separate run with a counting subscriber instead of the
+# model. A JFR profile showed it is NOT a reliable split of a normal run
+# (see BENCHMARK.md), so it's shown for reference only, not subtracted.
+print(f"| phase | Zig | dxFeed total | dxFeed path-only run (unreliable) | Zig faster by |")
+print(f"|---|---:|---:|---:|---:|")
 zt, jt, jp = by(z["throughput"], "phase"), by(j["throughput"], "phase"), by(j.get("pipeline_only", []), "phase")
 for phase in ("load", "churn", "drain", "all"):
     zn, jn = zt[phase]["ns_per_op"], jt[phase]["ns_per_op"]
     pn = jp.get(phase, {}).get("ns_per_op")
-    model = f"{max(jn - pn, 0):.0f}" if pn is not None else "-"
     path = f"{pn:.0f}" if pn is not None else "-"
-    print(f"| {phase} | {zn:.0f} | {jn:.0f} | {path} | {model} | {ratio(jn, zn)} |")
+    print(f"| {phase} | {zn:.0f} | {jn:.0f} | {path} | {ratio(jn, zn)} |")
 
 print("\nMemory per resting order (bytes, lower is better)")
 print("| orders in one book | Zig logical | Zig RSS | dxFeed heap total | dxFeed model only | dxFeed hub copy |")

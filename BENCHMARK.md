@@ -137,12 +137,14 @@ multicast traffic and adds overhead.
 
 ### Results: Apple M1, dxFeed 3.337, Java 17.0.15 (G1, 2 GB heap), batch 100
 
-| ns per event | Zig | dxFeed total | dxFeed path only | dxFeed model share | Zig faster by |
-|---|---:|---:|---:|---:|---:|
-| load  | 73 | 812  | 373  | 440 | 11× |
-| churn | 73 | 1809 | 1292 | 517 | 25× |
-| drain | 146 | 2032 | 1552 | 481 | 14× |
-| all   | 77 | 1774 | 1262 | 512 | 23× |
+| ns per event | Zig | dxFeed total | Zig faster by |
+|---|---:|---:|---:|
+| load  | 73 | 812  | 11× |
+| churn | 73 | 1809 | 25× |
+| drain | 146 | 2032 | 14× |
+| all   | 77 | 1774 | 23× |
+
+(For the model/path split, see the profile below. The separate "path only" run turned out unreliable.)
 
 | Bytes per resting order | Zig logical | Zig RSS | dxFeed heap total | dxFeed model only | dxFeed hub copy |
 |---:|---:|---:|---:|---:|---:|
@@ -156,12 +158,20 @@ about the same as batch 100.
 
 ### How to read the comparison
 
-- **23× is Zig versus the whole dxFeed path, not book versus book.** About
-  1,260 ns of dxFeed's 1,770 ns per event is the path: converting the event
-  to a QD record, the hub storing it, and turning it back into `Order`
-  objects for subscribers. The model's share is found by subtracting the two
-  runs (about 510 ns), so it's approximate. Against that, the Zig book is
-  **about 6–7× faster**.
+- **23× is Zig versus the whole dxFeed path, not book versus book.**
+  A Java Flight Recorder profile (1 ms sampling) of the dxFeed side shows
+  where its time goes. In this benchmark, with the model attached: **model
+  47%, delivery path 53%** (event → QD record, hub storage and
+  subscriptions, record → `Order` objects). In the live stress test: model
+  73%, path 27% (QD hub 15%, delivery 4%, conversion in 3.5%). Inside the
+  model, the per-order sorted tree (`CheckedTreeList`) takes about 41% and
+  the per-source index (a sorted array that shifts on every removal) about
+  29%. Book versus book, Zig is therefore roughly **11× faster** here
+  (about 830 ns of model time per event against 77 ns).
+  *Correction:* an earlier version estimated the path at about 70%, by
+  subtracting a separate counting-subscriber run (the "path only" column
+  in `compare.py`). That run turned out unreliable: it was much slower
+  than the path's share of a normal run. Trust the profile.
 - **The two books don't do the same job.** `OrderBookModel` keeps every
   order sorted individually in price-time priority, with observable lists
   and change listeners. The Zig book stores orders plus aggregated price
