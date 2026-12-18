@@ -180,3 +180,68 @@ about the same as batch 100.
   matches the stored order, there is nothing new to deliver. Zig processes
   those updates anyway.
 - Both sides are single-threaded, with no network.
+
+## Live stress test (Grafana)
+
+```bash
+scripts/stress.sh          # builds everything, opens Grafana, ~3.5 minutes
+scripts/stress.sh down     # stop Grafana/Prometheus afterwards
+colima stop zibbo          # and the VM, when you're done with it
+```
+
+The Zig book (`src/stress.zig`) and the dxFeed `OrderBookModel`
+(`java/DxFeedStress.java`) run **at the same time** in two containers with
+**identical limits: 2 CPUs and 2 GB each, pinned to separate vCPUs** (Zig 2–3,
+Java 4–5; Prometheus and Grafana on 0–1). Both run inside a dedicated colima
+VM (profile `zibbo`, 6 vCPUs / 8 GB), which the script starts if needed
+without changing your global Docker context.
+
+- **Same events:** both replay the dumped streams, one event from each of
+  the 10 books in turn, in batches of 64. A stream that reaches its end
+  drains its book to empty, then starts again. Both sides check that the
+  book really is empty at that point.
+- **Open-loop load:** each batch has a scheduled arrival time from a rising
+  rate schedule (default 100k → 15M events/s in 15 s steps, 180 s in total;
+  set `SCHEDULE=rate:secs,...` to change it). A book that keeps up sleeps
+  until the next batch is due. One that can't runs flat out, and its delay
+  from the schedule keeps growing instead of the load quietly slowing down.
+- **Synchronised start:** both load their streams, then begin on the same
+  wall-clock instant.
+- **Metrics:** each side serves Prometheus metrics on :9100 (scraped every
+  second): events/s, offered rate, how far behind schedule, p50/p99/max
+  delay per half-second, RSS, CPU time, busy share and resting orders.
+  dxFeed also reports heap and GC. Grafana (http://localhost:3000, no login)
+  refreshes every second.
+
+### Results: one full run (M1, colima VZ VM, default schedule)
+
+| Offered events/s | Zig processed | Zig p99 delay | dxFeed processed | dxFeed behind at end of step |
+|---:|---:|---:|---:|---:|
+| 100k | 100k | 0.27 ms | 100k | 0 (p99 1.1 ms) |
+| 200k | 200k | 0.12 ms | 200k | 0 (p99 3.2 ms) |
+| 300k | 300k | 0.07 ms | 210k | 4.9 s |
+| 500k | 500k | 0.07 ms | 230k | 21 s |
+| 1M | 1.0M | 0.13 ms | 220k | 93 s |
+| 3M | 3.0M | 0.22 ms | | |
+| 5M | 5.0M | 25 ms (at the limit) | | |
+| 7.5M | 5.6M (4.5 s behind) | | | |
+| 10M | 5.8M (15 s behind) | | | |
+
+- **Where each one stops keeping up:** dxFeed at about **210–230k
+  events/s**, Zig at about **5.7M events/s** (about 26× higher). Both are
+  lower than in the batch benchmark (0.57M and 12.9M), likely because events
+  alternate between 10 books every event (worse cache locality than
+  replaying one book at a time) and because of the VM. The ratio between
+  the two is about the same.
+- **Memory:** Zig RSS stayed at 103–111 MB for the whole run, about 105 MB
+  of which is the preloaded event stream. dxFeed RSS grew from 319 MB to
+  934 MB, with up to 789 MB of heap in use, against a 1 GB heap limit.
+- **CPU:** both used about 1 core, since each book is single-threaded.
+  dxFeed peaked at 1.2–1.5 cores while its JIT and GC threads worked.
+  GC took on average 0.2% of dxFeed's time, at most 1.4%: not what limits it.
+- **Busy share while keeping up** at 100–200k events/s: Zig about 17%,
+  dxFeed about 52%. That's the headroom left on each side.
+- **Noise:** one short trial run showed a single 0.9 s Zig stall at 3M/s,
+  which the full run did not. Treat isolated spikes as VM or host
+  scheduling noise. The M1's 4 power-saving cores can still run vCPU
+  threads.

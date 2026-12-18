@@ -306,3 +306,19 @@ pub fn writeStream(io: std.Io, dir: std.Io.Dir, name: []const u8, s: Stream) !vo
     try w.writeAll(std.mem.sliceAsBytes(s.ops));
     try w.flush();
 }
+
+/// Reads a file written by writeStream(). The returned stream owns `ops`.
+pub fn readStream(gpa: Allocator, io: std.Io, dir: std.Io.Dir, name: []const u8) !Stream {
+    const bytes = try dir.readFileAllocOptions(io, name, gpa, .unlimited, .of(u64), null);
+    defer gpa.free(bytes);
+    if (bytes.len < 32 or !std.mem.eql(u8, bytes[0..8], file_magic)) return error.BadFeedFile;
+    const n = std.mem.readInt(u64, bytes[8..16], .little);
+    const load_end = std.mem.readInt(u64, bytes[16..24], .little);
+    const churn_end = std.mem.readInt(u64, bytes[24..32], .little);
+    if (bytes.len != 32 + n * @sizeOf(Op) or load_end > churn_end or churn_end > n) return error.BadFeedFile;
+    const ops = try gpa.alloc(Op, n);
+    @memcpy(std.mem.sliceAsBytes(ops), bytes[32..]);
+    var counts = [_]u64{0} ** op_kind_count;
+    for (ops) |op| counts[@intFromEnum(op.kind)] += 1;
+    return .{ .ops = ops, .load_end = load_end, .churn_end = churn_end, .counts = counts };
+}

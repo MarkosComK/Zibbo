@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Live stress test: Zig book vs dxFeed OrderBookModel, side by side in
+# Grafana, each in its own container with the same CPU/memory limits.
+#
+#   scripts/stress.sh                    # ~3 minute rising-load run
+#   SCHEDULE=200000:30,2000000:30 scripts/stress.sh
+#   scripts/stress.sh down               # stop Grafana/Prometheus afterwards
+#   NO_OPEN=1 scripts/stress.sh          # do not open the browser
+#
+# Needs: zig, javac, docker + colima, and DXFEED_LIB with dxfeed-api.jar,
+# qds.jar and dxlib.jar. Runs in a dedicated colima profile ("zibbo",
+# 6 vCPUs / 8 GB) so it doesn't touch other Docker setups.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+PROFILE=zibbo
+export DOCKER_CONTEXT="colima-$PROFILE"
+export DXFEED_LIB="${DXFEED_LIB:-$HOME/Documents/lib}"
+export SCHEDULE="${SCHEDULE:-100000:15,200000:15,300000:15,500000:15,750000:15,1000000:15,2000000:15,3000000:15,5000000:15,7500000:15,10000000:15,15000000:15}"
+COMPOSE=(docker compose -f stress/docker-compose.yml)
+
+if [ "${1:-}" = "down" ]; then
+    "${COMPOSE[@]}" down
+    echo "Stopped. The VM is still running; stop it with: colima stop $PROFILE"
+    exit 0
+fi
+
+for jar in dxfeed-api.jar qds.jar dxlib.jar; do
+    [ -f "$DXFEED_LIB/$jar" ] || { echo "No $jar in $DXFEED_LIB (set DXFEED_LIB)" >&2; exit 1; }
+done
+
+if ! colima status -p "$PROFILE" >/dev/null 2>&1; then
+    echo "Starting colima profile '$PROFILE'..." >&2
+    prev_ctx="$(docker context show 2>/dev/null || true)"
+    colima start "$PROFILE" --cpu 6 --memory 8 --disk 30 --vm-type vz --mount-type virtiofs
+    # colima switches the global docker context; put the user's back
+    [ -n "$prev_ctx" ] && docker context use "$prev_ctx" >/dev/null
+fi
+
+echo "Building..." >&2
+zig build -Doptimize=ReleaseFast
+zig build -Doptimize=ReleaseFast -Dtarget=aarch64-linux-musl --prefix zig-out/linux
+mkdir -p zig-out/java
+javac -d zig-out/java -cp "$DXFEED_LIB/dxfeed-api.jar:$DXFEED_LIB/qds.jar:$DXFEED_LIB/dxlib.jar" \
+    java/DxFeedBench.java java/DxFeedStress.java
+if [ ! -f zig-out/feed/SYM0.bin ]; then
+    ./zig-out/bin/orderbook-bench --dump-feed zig-out/feed
+fi
+
+total_s=$(python3 -c "import sys; print(int(sum(float(p.split(':')[1]) for p in sys.argv[1].split(','))))" "$SCHEDULE")
+# Pull images one by one: compose's parallel pull has failed silently here.
+for img in $("${COMPOSE[@]}" config --images 2>/dev/null); do
+    docker image inspect "$img" >/dev/null 2>&1 || docker pull -q "$img"
+done
+echo "Starting Prometheus + Grafana..." >&2
+"${COMPOSE[@]}" up -d prometheus grafana
+"${COMPOSE[@]}" rm -fsv zig java >/dev/null 2>&1 || true
+
+# Both books load their streams, then start on the same wall-clock instant.
+export START_AT=$(( $(date +%s) * 1000 + 30000 ))
+"${COMPOSE[@]}" up -d zig java
+url="http://localhost:3000/d/zibbo-stress?refresh=1s&from=now-5m&to=now"
+echo "Grafana: $url" >&2
+echo "Load starts in ~30 s and runs ${total_s} s." >&2
+[ -z "${NO_OPEN:-}" ] && command -v open >/dev/null && open "$url" || true
+
+# (docker compose wait returns immediately with this compose version)
+docker wait $("${COMPOSE[@]}" ps -q zig java) >/dev/null || true
+echo >&2
+echo "Results (stdout of each book):" >&2
+for s in zig java; do "${COMPOSE[@]}" logs --no-log-prefix "$s" 2>/dev/null | grep '^{"impl"' || true; done
+echo >&2
+echo "Grafana and Prometheus are still up for a look at the run. Stop them with: scripts/stress.sh down" >&2

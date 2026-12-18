@@ -1,0 +1,66 @@
+# Live Zig vs dxFeed stress test. Run it with scripts/stress.sh, which builds
+# everything, sets START_AT/SCHEDULE and opens Grafana.
+#
+# Fairness: the two books get identical limits, 2 CPUs and 2 GB each, pinned
+# to their own vCPUs (zig 2-3, java 4-5) so they never share a core.
+# Prometheus and Grafana stay on vCPUs 0-1.
+name: zibbo-stress
+
+x-book: &book
+  cpus: 2
+  mem_limit: 2g
+  memswap_limit: 2g
+
+services:
+  zig:
+    <<: *book
+    image: alpine:3.20
+    cpuset: "2,3"
+    volumes:
+      - ../zig-out/feed:/feed:ro
+      - ../zig-out/linux/bin/orderbook-stress:/app/orderbook-stress:ro
+    command: ["/app/orderbook-stress", "--feed", "/feed", "--schedule", "${SCHEDULE}",
+              "--start-at", "${START_AT}", "--linger", "20"]
+
+  java:
+    <<: *book
+    image: eclipse-temurin:17-jre
+    cpuset: "4,5"
+    volumes:
+      - ../zig-out/feed:/feed:ro
+      - ../zig-out/java:/app:ro
+      - ${DXFEED_LIB}/dxfeed-api.jar:/dxfeed/dxfeed-api.jar:ro
+      - ${DXFEED_LIB}/qds.jar:/dxfeed/qds.jar:ro
+      - ${DXFEED_LIB}/dxlib.jar:/dxfeed/dxlib.jar:ro
+    command: ["java", "-XX:+UseG1GC", "-Xms1g", "-Xmx1g",
+              "-cp", "/app:/dxfeed/dxfeed-api.jar:/dxfeed/qds.jar:/dxfeed/dxlib.jar",
+              "DxFeedStress", "--feed", "/feed", "--schedule", "${SCHEDULE}",
+              "--start-at", "${START_AT}", "--linger", "20"]
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    cpuset: "0,1"
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=2d"]
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    cpuset: "0,1"
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_MIN_REFRESH_INTERVAL: "1s"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: "/var/lib/grafana/dashboards/stress.json"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
