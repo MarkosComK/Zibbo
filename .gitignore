@@ -1,7 +1,11 @@
-.zig-cache/
-zig-out/
+target/
+out/
 results_*.json
 comparison.png
 *.class
 .idea/
 graphify-out/
+settings.local.json
+# leftovers from the Zig branch
+.zig-cache/
+zig-out/

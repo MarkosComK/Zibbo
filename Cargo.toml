@@ -1,0 +1,17 @@
+[package]
+name = "zibbo"
+version = "0.1.0"
+edition = "2021"
+description = "Order book chain in Rust (publisher -> QD-style hub -> price-time book model), benchmarked against the dxFeed Java chain"
+publish = false
+
+# No external crates: everything is std, so builds are offline and the
+# dependency surface is zero.
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false

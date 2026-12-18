@@ -1,12 +1,12 @@
 {
   "uid": "zibbo-stress",
-  "title": "Zibbo: Zig vs dxFeed live stress test",
+  "title": "Zibbo: Rust vs dxFeed live stress test (full chain)",
   "tags": [
     "zibbo"
   ],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 2,
+  "version": 1,
   "editable": true,
   "liveNow": true,
   "refresh": "1s",
@@ -68,16 +68,15 @@
           },
           "refId": "A",
           "expr": "max(stress_offered_rate)",
-          "legendFormat": "",
           "range": true
         }
       ],
-      "description": "Events per second the schedule is currently sending to each book."
+      "description": "Events per second the schedule is currently sending to each chain."
     },
     {
       "id": 2,
       "type": "stat",
-      "title": "Zig events/s",
+      "title": "Rust events/s",
       "datasource": {
         "type": "prometheus",
         "uid": "prom"
@@ -93,7 +92,7 @@
           "unit": "ops",
           "color": {
             "mode": "fixed",
-            "fixedColor": "#F7A41D"
+            "fixedColor": "#E8743B"
           }
         },
         "overrides": []
@@ -118,8 +117,7 @@
             "uid": "prom"
           },
           "refId": "A",
-          "expr": "stress_processed_rate{impl=\"zig\"}",
-          "legendFormat": "",
+          "expr": "stress_processed_rate{impl=\"rust\"}",
           "range": true
         }
       ]
@@ -169,7 +167,6 @@
           },
           "refId": "A",
           "expr": "stress_processed_rate{impl=\"java\"}",
-          "legendFormat": "",
           "range": true
         }
       ]
@@ -177,7 +174,7 @@
     {
       "id": 4,
       "type": "stat",
-      "title": "Zig behind by",
+      "title": "Rust behind by",
       "datasource": {
         "type": "prometheus",
         "uid": "prom"
@@ -193,7 +190,7 @@
           "unit": "s",
           "color": {
             "mode": "fixed",
-            "fixedColor": "#F7A41D"
+            "fixedColor": "#E8743B"
           }
         },
         "overrides": []
@@ -218,12 +215,11 @@
             "uid": "prom"
           },
           "refId": "A",
-          "expr": "stress_lag_seconds{impl=\"zig\"}",
-          "legendFormat": "",
+          "expr": "stress_lag_seconds{impl=\"rust\"}",
           "range": true
         }
       ],
-      "description": "How far behind the arrival schedule the book is. 0 = keeping up."
+      "description": "How far behind the arrival schedule the chain is. 0 = keeping up."
     },
     {
       "id": 5,
@@ -270,7 +266,6 @@
           },
           "refId": "A",
           "expr": "stress_lag_seconds{impl=\"java\"}",
-          "legendFormat": "",
           "range": true
         }
       ]
@@ -278,7 +273,7 @@
     {
       "id": 6,
       "type": "stat",
-      "title": "Zig processed / dxFeed processed",
+      "title": "Rust processed / dxFeed processed",
       "datasource": {
         "type": "prometheus",
         "uid": "prom"
@@ -320,12 +315,11 @@
             "uid": "prom"
           },
           "refId": "A",
-          "expr": "sum(stress_processed_total{impl=\"zig\"}) / sum(stress_processed_total{impl=\"java\"})",
-          "legendFormat": "",
+          "expr": "sum(stress_processed_total{impl=\"rust\"}) / sum(stress_processed_total{impl=\"java\"})",
           "range": true
         }
       ],
-      "description": "Total events handled so far, Zig divided by dxFeed."
+      "description": "Total events handled so far, Rust divided by dxFeed."
     },
     {
       "id": 7,
@@ -358,14 +352,14 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "zig"
+              "options": "rust"
             },
             "properties": [
               {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
-                  "fixedColor": "#F7A41D"
+                  "fixedColor": "#E8743B"
                 }
               }
             ]
@@ -403,8 +397,8 @@
                 "value": {
                   "fill": "dash",
                   "dash": [
-                    10,
-                    6
+                    8,
+                    5
                   ]
                 }
               },
@@ -452,7 +446,7 @@
           "range": true
         }
       ],
-      "description": "When a line drops below the dashed offered line, that book can no longer keep up."
+      "description": "Both sides run the full chain: publish, event/record conversion, hub storage and subscriptions, delivery, order book model. A line below the dashed offered line means that chain can't keep up."
     },
     {
       "id": 8,
@@ -489,14 +483,14 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "zig"
+              "options": "rust"
             },
             "properties": [
               {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
-                  "fixedColor": "#F7A41D"
+                  "fixedColor": "#E8743B"
                 }
               }
             ]
@@ -544,12 +538,12 @@
           "range": true
         }
       ],
-      "description": "Per batch of 64 events: time from the batch's scheduled arrival to when the book finished it. Grows without bound once a book falls behind."
+      "description": "Per batch of 64 events: time from the batch's scheduled arrival to when the chain finished it. Grows without bound once a chain falls behind."
     },
     {
       "id": 9,
       "type": "timeseries",
-      "title": "Memory: resident set size (dashed: Java heap in use)",
+      "title": "Memory: resident set size (dashed: live heap)",
       "datasource": {
         "type": "prometheus",
         "uid": "prom"
@@ -577,14 +571,14 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "zig"
+              "options": "rust"
             },
             "properties": [
               {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
-                  "fixedColor": "#F7A41D"
+                  "fixedColor": "#E8743B"
                 }
               }
             ]
@@ -622,8 +616,37 @@
                 "value": {
                   "fill": "dash",
                   "dash": [
-                    6,
-                    4
+                    8,
+                    5
+                  ]
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "rust heap live"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#F5B48A"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    8,
+                    5
                   ]
                 }
               },
@@ -669,9 +692,19 @@
           "expr": "jvm_heap_used_bytes",
           "legendFormat": "java heap used",
           "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prom"
+          },
+          "refId": "C",
+          "expr": "rust_heap_live_bytes",
+          "legendFormat": "rust heap live",
+          "range": true
         }
       ],
-      "description": "RSS includes each side's copy of the preloaded event stream (Zig about 105 MB of raw ops, Java about 75 MB of resolved arrays plus the JVM)."
+      "description": "RSS is what the machine has to provide. Both include each side's preloaded copy of the event streams. Java's heap line includes garbage not yet collected; Rust's is exact live bytes."
     },
     {
       "id": 10,
@@ -706,14 +739,14 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "zig"
+              "options": "rust"
             },
             "properties": [
               {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
-                  "fixedColor": "#F7A41D"
+                  "fixedColor": "#E8743B"
                 }
               }
             ]
@@ -796,14 +829,14 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "zig"
+              "options": "rust"
             },
             "properties": [
               {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
-                  "fixedColor": "#F7A41D"
+                  "fixedColor": "#E8743B"
                 }
               }
             ]
@@ -883,14 +916,14 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "zig"
+              "options": "rust"
             },
             "properties": [
               {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
-                  "fixedColor": "#F7A41D"
+                  "fixedColor": "#E8743B"
                 }
               }
             ]
@@ -971,14 +1004,14 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "zig"
+              "options": "rust"
             },
             "properties": [
               {
                 "id": "color",
                 "value": {
                   "mode": "fixed",
-                  "fixedColor": "#F7A41D"
+                  "fixedColor": "#E8743B"
                 }
               }
             ]
@@ -1026,7 +1059,7 @@
           "range": true
         }
       ],
-      "description": "Zig has no garbage collector."
+      "description": "Rust has no garbage collector."
     }
   ],
   "templating": {

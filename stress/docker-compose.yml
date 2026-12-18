@@ -1,8 +1,8 @@
-# Live Zig vs dxFeed stress test. Run it with scripts/stress.sh, which builds
+# Live Rust vs dxFeed stress test. Run it with scripts/stress.sh, which builds
 # everything, sets START_AT/SCHEDULE and opens Grafana.
 #
-# Fairness: the two books get identical limits, 2 CPUs and 2 GB each, pinned
-# to their own vCPUs (zig 2-3, java 4-5) so they never share a core.
+# Fairness: the two chains get identical limits, 2 CPUs and 2 GB each, pinned
+# to their own vCPUs (rust 2-3, java 4-5) so they never share a core.
 # Prometheus and Grafana stay on vCPUs 0-1.
 name: zibbo-stress
 
@@ -12,14 +12,13 @@ x-book: &book
   memswap_limit: 2g
 
 services:
-  zig:
+  rust:
     <<: *book
-    image: alpine:3.20
+    image: zibbo-rust-stress:latest
     cpuset: "2,3"
     volumes:
-      - ../zig-out/feed:/feed:ro
-      - ../zig-out/linux/bin/orderbook-stress:/app/orderbook-stress:ro
-    command: ["/app/orderbook-stress", "--feed", "/feed", "--schedule", "${SCHEDULE}",
+      - ../out/feed:/feed:ro
+    command: ["--feed", "/feed", "--schedule", "${SCHEDULE}",
               "--start-at", "${START_AT}", "--linger", "20"]
 
   java:
@@ -27,8 +26,8 @@ services:
     image: eclipse-temurin:17-jre
     cpuset: "4,5"
     volumes:
-      - ../zig-out/feed:/feed:ro
-      - ../zig-out/java:/app:ro
+      - ../out/feed:/feed:ro
+      - ../out/java:/app:ro
       - ${DXFEED_LIB}/dxfeed-api.jar:/dxfeed/dxfeed-api.jar:ro
       - ${DXFEED_LIB}/qds.jar:/dxfeed/qds.jar:ro
       - ${DXFEED_LIB}/dxlib.jar:/dxfeed/dxlib.jar:ro

@@ -1,0 +1,11 @@
+target
+out
+.git
+graphify-out
+.idea
+stress
+java
+scripts
+*.md
+results_*.json
+zig-out

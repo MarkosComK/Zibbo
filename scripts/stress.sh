@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Live stress test: Zig book vs dxFeed OrderBookModel, side by side in
-# Grafana, each in its own container with the same CPU/memory limits.
+# Live stress test: the Rust chain vs the dxFeed chain (publisher -> hub ->
+# OrderBookModel), side by side in Grafana, each in its own container with
+# the same CPU/memory limits.
 #
 #   scripts/stress.sh                    # ~5 minute rising-load run
 #   SCHEDULE=200000:30,2000000:30 scripts/stress.sh
 #   scripts/stress.sh down               # stop Grafana/Prometheus afterwards
 #   NO_OPEN=1 scripts/stress.sh          # do not open the browser
 #
-# Needs: zig, javac, docker + colima, and DXFEED_LIB with dxfeed-api.jar,
+# Needs: cargo, javac, docker + colima, and DXFEED_LIB with dxfeed-api.jar,
 # qds.jar and dxlib.jar. Runs in a dedicated colima profile ("zibbo",
 # 6 vCPUs / 8 GB) so it doesn't touch other Docker setups.
 set -euo pipefail
@@ -40,18 +41,21 @@ if ! colima status -p "$PROFILE" >/dev/null 2>&1; then
 fi
 
 echo "Building..." >&2
-zig build -Doptimize=ReleaseFast
-zig build -Doptimize=ReleaseFast -Dtarget=aarch64-linux-musl --prefix zig-out/linux
-mkdir -p zig-out/java
-javac -d zig-out/java -cp "$DXFEED_LIB/dxfeed-api.jar:$DXFEED_LIB/qds.jar:$DXFEED_LIB/dxlib.jar" \
+cargo build --release --quiet
+# Classic builder: the Docker Desktop buildx plugin in ~/.docker/cli-plugins
+# exits 255 without a message against colima.
+DOCKER_BUILDKIT=0 docker build -q -f stress/rust.Dockerfile -t zibbo-rust-stress:latest . >/dev/null 2>&1 \
+    || { echo "Rust image build failed; run: DOCKER_BUILDKIT=0 docker build -f stress/rust.Dockerfile ." >&2; exit 1; }
+mkdir -p out/java
+javac -d out/java -cp "$DXFEED_LIB/dxfeed-api.jar:$DXFEED_LIB/qds.jar:$DXFEED_LIB/dxlib.jar" \
     java/DxFeedBench.java java/DxFeedStress.java
-if [ ! -f zig-out/feed/SYM0.bin ]; then
-    ./zig-out/bin/orderbook-bench --dump-feed zig-out/feed
+if [ ! -f out/feed/SYM0.bin ]; then
+    ./target/release/orderbook-bench --dump-feed out/feed
 fi
 
 total_s=$(python3 -c "import sys; print(int(sum(float(p.split(':')[1]) for p in sys.argv[1].split(','))))" "$SCHEDULE")
 # Pull images one by one: compose's parallel pull has failed silently here.
-for img in $("${COMPOSE[@]}" config --images 2>/dev/null); do
+for img in $("${COMPOSE[@]}" config --images 2>/dev/null | grep -v zibbo-rust-stress); do
     docker image inspect "$img" >/dev/null 2>&1 || docker pull -q "$img"
 done
 # Compose sometimes exits non-zero with no message even when everything
@@ -64,12 +68,12 @@ up() {
 }
 
 echo "Starting Prometheus + Grafana (fresh Prometheus = clean charts)..." >&2
-"${COMPOSE[@]}" rm -fsv zig java prometheus >/dev/null 2>&1 || true
+"${COMPOSE[@]}" rm -fsv rust java prometheus >/dev/null 2>&1 || true
 up prometheus grafana
 
 # Both books load their streams, then start on the same wall-clock instant.
 export START_AT=$(( $(date +%s) * 1000 + 30000 ))
-up zig java
+up rust java
 url="http://localhost:3000/d/zibbo-stress?refresh=1s&from=now-6m&to=now"
 echo "Grafana: $url" >&2
 echo "Full screen, for recording: $url&kiosk" >&2
@@ -77,9 +81,9 @@ echo "Load starts in ~30 s and runs ${total_s} s." >&2
 [ -z "${NO_OPEN:-}" ] && command -v open >/dev/null && open "$url" || true
 
 # (docker compose wait returns immediately with this compose version)
-docker wait $("${COMPOSE[@]}" ps -q zig java) >/dev/null || true
+docker wait $("${COMPOSE[@]}" ps -q rust java) >/dev/null || true
 echo >&2
 echo "Results (stdout of each book):" >&2
-for s in zig java; do "${COMPOSE[@]}" logs --no-log-prefix "$s" 2>/dev/null | grep '^{"impl"' || true; done
+for s in rust java; do "${COMPOSE[@]}" logs --no-log-prefix "$s" 2>/dev/null | grep '^{"impl"' || true; done
 echo >&2
 echo "Grafana and Prometheus are still up for a look at the run. Stop them with: scripts/stress.sh down" >&2
