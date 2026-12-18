@@ -284,3 +284,25 @@ test "generation is deterministic per (seed, book) and differs across books" {
     try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(a.ops), std.mem.sliceAsBytes(b.ops));
     try testing.expect(a.ops[0].order_id != c.ops[0].order_id);
 }
+
+/// Binary stream file, read by the Java replay (java/DxFeedBench.java).
+/// Little-endian:
+///   [8]u8  magic "ZBFEED01"
+///   u64    op count
+///   u64    load_end
+///   u64    churn_end
+///   op count x Op (48 bytes each, layout as declared above)
+pub const file_magic = "ZBFEED01";
+
+pub fn writeStream(io: std.Io, dir: std.Io.Dir, name: []const u8, s: Stream) !void {
+    comptime std.debug.assert(@import("builtin").cpu.arch.endian() == .little);
+    var file = try dir.createFile(io, name, .{});
+    defer file.close(io);
+    var buf: [64 * 1024]u8 = undefined;
+    var fw = file.writerStreaming(io, &buf);
+    const w = &fw.interface;
+    try w.writeAll(file_magic);
+    for ([_]u64{ s.ops.len, s.load_end, s.churn_end }) |v| try w.writeAll(&std.mem.toBytes(v));
+    try w.writeAll(std.mem.sliceAsBytes(s.ops));
+    try w.flush();
+}

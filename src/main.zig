@@ -111,6 +111,7 @@ const Report = struct {
 const Options = struct {
     cfg: FeedConfig = .{},
     initial_capacity: usize = 16,
+    dump_dir: ?[]const u8 = null,
     latency: bool = true,
     pretty: bool = true,
 };
@@ -126,6 +127,8 @@ const usage =
     \\  --initial-capacity N  slots each book pre-allocates (default 16, so
     \\                  growth is part of what's measured)
     \\  --quick         small run: 2 books, 2000 orders, 20000 churn
+    \\  --dump-feed DIR write every book's event stream (and the scaling
+    \\                  streams) to DIR as binary files, then exit
     \\  --no-latency    skip the per-op latency pass
     \\  --compact-json  minified JSON
     \\
@@ -145,6 +148,8 @@ pub fn main(init: std.process.Init) !void {
     };
     const cfg = opts.cfg;
 
+    if (opts.dump_dir) |dir| return dumpFeed(gpa, io, cfg, dir);
+
     if (builtin.mode != .ReleaseFast)
         std.debug.print("warning: {t} build - use `zig build -Doptimize=ReleaseFast` for real numbers\n", .{builtin.mode});
 
@@ -156,11 +161,8 @@ pub fn main(init: std.process.Init) !void {
 
     // --- memory scaling: one book at 1k / 10k / 100k orders ---------------
     var scaling: std.ArrayList(ScalePoint) = .empty;
-    for ([_]usize{ 1_000, 10_000, 100_000 }) |n| {
-        var c = cfg;
-        c.orders_per_symbol = n;
-        c.churn_ops = 0;
-        var s = try feed.generate(gpa, c, 0);
+    for (scaling_sizes) |n| {
+        var s = try feed.generate(gpa, scalingConfig(cfg, n), 0);
         defer s.deinit(gpa);
 
         const rss0 = rssKb();
@@ -317,6 +319,39 @@ pub fn main(init: std.process.Init) !void {
     printSummary(report);
 }
 
+const scaling_sizes = [_]usize{ 1_000, 10_000, 100_000 };
+
+fn scalingConfig(cfg: FeedConfig, n: usize) FeedConfig {
+    var c = cfg;
+    c.orders_per_symbol = n;
+    c.churn_ops = 0;
+    return c;
+}
+
+// Writes exactly the streams the benchmark replays: SYM{i}.bin per book and
+// scale_{n}.bin for the scaling loads, so another implementation can replay
+// the identical events.
+fn dumpFeed(gpa: Allocator, io: Io, cfg: FeedConfig, path: []const u8) !void {
+    const cwd = Io.Dir.cwd();
+    try cwd.createDirPath(io, path);
+    var dir = try cwd.openDir(io, path, .{});
+    defer dir.close(io);
+    var name_buf: [64]u8 = undefined;
+    var total: usize = 0;
+    for (0..cfg.num_symbols) |i| {
+        var s = try feed.generate(gpa, cfg, i);
+        defer s.deinit(gpa);
+        try feed.writeStream(io, dir, try std.fmt.bufPrint(&name_buf, "SYM{d}.bin", .{i}), s);
+        total += s.ops.len;
+    }
+    for (scaling_sizes) |n| {
+        var s = try feed.generate(gpa, scalingConfig(cfg, n), 0);
+        defer s.deinit(gpa);
+        try feed.writeStream(io, dir, try std.fmt.bufPrint(&name_buf, "scale_{d}.bin", .{n}), s);
+    }
+    std.debug.print("wrote {d} books ({d} events) + {d} scaling streams to {s}\n", .{ cfg.num_symbols, total, scaling_sizes.len, path });
+}
+
 const Bench = struct {
     gpa: Allocator,
     arena: Allocator,
@@ -461,6 +496,8 @@ fn parseArgs(args: std.process.Args) !?Options {
             o.latency = false;
         } else if (std.mem.eql(u8, arg, "--compact-json")) {
             o.pretty = false;
+        } else if (std.mem.eql(u8, arg, "--dump-feed")) {
+            o.dump_dir = it.next() orelse return error.MissingValue;
         } else {
             const val = it.next() orelse return error.MissingValue;
             const n = try std.fmt.parseInt(u64, val, 10);

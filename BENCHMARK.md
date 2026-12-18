@@ -2,14 +2,14 @@
 
 This branch (`bench`) finishes the orderbook and the Zig benchmark without
 the step-by-step teaching flow that `main` follows. `main` is still the
-learning track. The Java/dxFeed comparison is not wired up yet (see the end
-of this file).
+learning track. The end of this file compares it against the real dxFeed
+`OrderBookModel`.
 
 ## Run it
 
 ```bash
 zig build test --summary all          # 30 tests
-scripts/run_bench.sh                  # ReleaseFast build, writes results_zig.json
+scripts/run_bench.sh                  # Zig + dxFeed replay + comparison table
 scripts/run_bench.sh --quick          # 2 books, 2k orders, 20k churn
 ./zig-out/bin/orderbook-bench --help  # all options
 ```
@@ -107,15 +107,76 @@ id_map 1.6 MB (about 17 B/order), price levels 10 KB, occupancy bitset 16 KB.
 | ops without time | trailing `time` argument | every feed event has a timestamp; price levels keep the last update time |
 | RSS Linux only | Linux + macOS (`task_info`) | real process memory numbers on the Mac too |
 
-## Next: comparing against dxFeed
+## Comparison with dxFeed (real `OrderBookModel`)
 
-Not built yet. The planned `OrderBookBench.java` (a `HashMap<Long, long[]>`)
-does not exercise the real QD orderbook, and it measures memory only. The
-plan:
+`java/DxFeedBench.java` replays the **identical event streams** (written by
+`orderbook-bench --dump-feed`) through the real dxFeed path:
 
-1. Have `feed.zig` dump each stream to a binary file. `Op` is a fixed
-   48-byte extern struct, so Java can read it with a `ByteBuffer`.
-2. Replay the same events through the real QD orderbook classes (QDS jar)
-   under JMH for timing, and measure heap per order after a forced GC.
-3. Write the same JSON sections (`throughput`, `latency`, `scaling`) so one
-   script can compare the two.
+```
+DXPublisher -> in-process LOCAL_HUB endpoint (QD) -> DXFeed -> OrderBookModel
+```
+
+Each Zig op becomes an `Order` event (source NTV, scope ORDER) carrying the
+order's full new state. A removal is published with `REMOVE_EVENT`. Events
+go out in batches of 100 (`BATCH=` to change), and listeners run on the
+publishing thread, so when `publishEvents` returns the model is up to date.
+The harness checks this after every phase: the model's buy/sell order counts
+and total sizes must exactly match what the stream should produce, or the
+run fails. A second pass sends the same events to a counting subscriber with
+no model, to separate the cost of the delivery path from the model itself.
+
+```bash
+scripts/run_bench.sh            # Zig bench, feed dump, dxFeed replay, comparison table
+BATCH=1 scripts/run_bench.sh    # publish one event per call
+```
+
+Needs `DXFEED_LIB` (default `~/Documents/lib`) with `dxfeed-api.jar`,
+`qds.jar` and `dxlib.jar`. The monitoring jars are deliberately left off the
+classpath: with them present, every endpoint starts MARS, which sends
+multicast traffic and adds overhead.
+
+### Results: Apple M1, dxFeed 3.337, Java 17.0.15 (G1, 2 GB heap), batch 100
+
+| ns per event | Zig | dxFeed total | dxFeed path only | dxFeed model share | Zig faster by |
+|---|---:|---:|---:|---:|---:|
+| load  | 73 | 812  | 373  | 440 | 11× |
+| churn | 73 | 1809 | 1292 | 517 | 25× |
+| drain | 146 | 2032 | 1552 | 481 | 14× |
+| all   | 77 | 1774 | 1262 | 512 | 23× |
+
+| Bytes per resting order | Zig logical | Zig RSS | dxFeed heap total | dxFeed model only | dxFeed hub copy |
+|---:|---:|---:|---:|---:|---:|
+| 1,000   | 103 | 344 | 257 | 209 | 48 |
+| 10,000  | 127 | 134 | 291 | 185 | 105 |
+| 100,000 | 101 | 109 | 250 | 187 | 63 |
+
+These repeat within a few percent across runs. Publishing one event per
+call (batch 1) brings dxFeed to about 2,360 ns/event, and batch 1000 is
+about the same as batch 100.
+
+### How to read the comparison
+
+- **23× is Zig versus the whole dxFeed path, not book versus book.** About
+  1,260 ns of dxFeed's 1,770 ns per event is the path: converting the event
+  to a QD record, the hub storing it, and turning it back into `Order`
+  objects for subscribers. The model's share is found by subtracting the two
+  runs (about 510 ns), so it's approximate. Against that, the Zig book is
+  **about 6–7× faster**.
+- **The two books don't do the same job.** `OrderBookModel` keeps every
+  order sorted individually in price-time priority, with observable lists
+  and change listeners. The Zig book stores orders plus aggregated price
+  levels only, so it can't list the individual orders at a price in
+  priority order. That favors Zig. A fairer book-to-book comparison would
+  add per-level order queues to Zig.
+- **Memory:** the model alone is about 1.8× Zig per order at 100k orders
+  (187 vs 101 B). With the hub's stored copy of every order it's about
+  2.5× (250 B). The dxFeed figures are live heap after a forced GC; the
+  JVM's own fixed overhead is not counted.
+- **GC was not a factor**: no collections at all during the timed phases
+  with a 2 GB heap. The gap is per-event work, not GC pauses.
+- **82 of 2,199,092 events were not delivered** by dxFeed, and the final
+  books still matched exactly. The feed contains 206 updates that leave an
+  order's price and size unchanged. When the millisecond timestamp also
+  matches the stored order, there is nothing new to deliver. Zig processes
+  those updates anyway.
+- Both sides are single-threaded, with no network.
