@@ -184,7 +184,7 @@ about the same as batch 100.
 ## Live stress test (Grafana)
 
 ```bash
-scripts/stress.sh          # builds everything, opens Grafana, ~3.5 minutes
+scripts/stress.sh          # builds everything, opens Grafana, ~5.5 minutes
 scripts/stress.sh down     # stop Grafana/Prometheus afterwards
 colima stop zibbo          # and the VM, when you're done with it
 ```
@@ -201,7 +201,7 @@ without changing your global Docker context.
   drains its book to empty, then starts again. Both sides check that the
   book really is empty at that point.
 - **Open-loop load:** each batch has a scheduled arrival time from a rising
-  rate schedule (default 100k → 15M events/s in 15 s steps, 180 s in total;
+  rate schedule (default 100k → 15M events/s in 25 s steps, 300 s in total;
   set `SCHEDULE=rate:secs,...` to change it). A book that keeps up sleeps
   until the next batch is due. One that can't runs flat out, and its delay
   from the schedule keeps growing instead of the load quietly slowing down.
@@ -213,7 +213,7 @@ without changing your global Docker context.
   dxFeed also reports heap and GC. Grafana (http://localhost:3000, no login)
   refreshes every second.
 
-### Results: one full run (M1, colima VZ VM, default schedule)
+### Results: one full run (M1, colima VZ VM, the earlier 15 s-step schedule)
 
 | Offered events/s | Zig processed | Zig p99 delay | dxFeed processed | dxFeed behind at end of step |
 |---:|---:|---:|---:|---:|

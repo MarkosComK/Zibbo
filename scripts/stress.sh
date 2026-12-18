@@ -2,7 +2,7 @@
 # Live stress test: Zig book vs dxFeed OrderBookModel, side by side in
 # Grafana, each in its own container with the same CPU/memory limits.
 #
-#   scripts/stress.sh                    # ~3 minute rising-load run
+#   scripts/stress.sh                    # ~5 minute rising-load run
 #   SCHEDULE=200000:30,2000000:30 scripts/stress.sh
 #   scripts/stress.sh down               # stop Grafana/Prometheus afterwards
 #   NO_OPEN=1 scripts/stress.sh          # do not open the browser
@@ -16,7 +16,7 @@ cd "$(dirname "$0")/.."
 PROFILE=zibbo
 export DOCKER_CONTEXT="colima-$PROFILE"
 export DXFEED_LIB="${DXFEED_LIB:-$HOME/Documents/lib}"
-export SCHEDULE="${SCHEDULE:-100000:15,200000:15,300000:15,500000:15,750000:15,1000000:15,2000000:15,3000000:15,5000000:15,7500000:15,10000000:15,15000000:15}"
+export SCHEDULE="${SCHEDULE:-100000:25,200000:25,300000:25,500000:25,750000:25,1000000:25,2000000:25,3000000:25,5000000:25,7500000:25,10000000:25,15000000:25}"
 COMPOSE=(docker compose -f stress/docker-compose.yml)
 
 if [ "${1:-}" = "down" ]; then
@@ -60,8 +60,9 @@ echo "Starting Prometheus + Grafana..." >&2
 # Both books load their streams, then start on the same wall-clock instant.
 export START_AT=$(( $(date +%s) * 1000 + 30000 ))
 "${COMPOSE[@]}" up -d zig java
-url="http://localhost:3000/d/zibbo-stress?refresh=1s&from=now-5m&to=now"
+url="http://localhost:3000/d/zibbo-stress?refresh=1s&from=now-6m&to=now"
 echo "Grafana: $url" >&2
+echo "Full screen, for recording: $url&kiosk" >&2
 echo "Load starts in ~30 s and runs ${total_s} s." >&2
 [ -z "${NO_OPEN:-}" ] && command -v open >/dev/null && open "$url" || true
 

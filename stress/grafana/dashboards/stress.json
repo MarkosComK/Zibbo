@@ -6,12 +6,12 @@
   ],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "editable": true,
   "liveNow": true,
   "refresh": "1s",
   "time": {
-    "from": "now-5m",
+    "from": "now-6m",
     "to": "now"
   },
   "timepicker": {
