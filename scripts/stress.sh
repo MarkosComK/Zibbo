@@ -31,10 +31,11 @@ done
 
 if ! colima status -p "$PROFILE" >/dev/null 2>&1; then
     echo "Starting colima profile '$PROFILE'..." >&2
-    prev_ctx="$(docker context show 2>/dev/null || true)"
+    # Read/restore the global context without our DOCKER_CONTEXT override.
+    prev_ctx="$(env -u DOCKER_CONTEXT docker context show 2>/dev/null || true)"
     colima start "$PROFILE" --cpu 6 --memory 8 --disk 30 --vm-type vz --mount-type virtiofs
     # colima switches the global docker context; put the user's back
-    [ -n "$prev_ctx" ] && docker context use "$prev_ctx" >/dev/null
+    [ -n "$prev_ctx" ] && env -u DOCKER_CONTEXT docker context use "$prev_ctx" >/dev/null
 fi
 
 echo "Building..." >&2
