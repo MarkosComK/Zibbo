@@ -8,6 +8,13 @@ This file is fully self-contained. You do not need to read any other file before
 
 ---
 
+## Branch `bench`: no teach-first
+
+On the `bench` branch the orderbook and benchmark are built directly, without
+the explain-then-wait flow below. That flow applies to `main`, the learning
+track. See BENCHMARK.md for how to run the benchmark, the results, and where
+this branch departs from the plan in this file.
+
 ## Collaboration Style
 
 This is a teach-first, implement-second project. Before writing any code for a step:
