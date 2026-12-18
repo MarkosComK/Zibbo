@@ -200,6 +200,11 @@ without changing your global Docker context.
   the 10 books in turn, in batches of 64. A stream that reaches its end
   drains its book to empty, then starts again. Both sides check that the
   book really is empty at that point.
+- **Staggered books:** before the clock starts, book *b* is advanced
+  (untimed) to *b*/10 of the way into its cycle. Without this, all 10 books
+  emptied and refilled at the same moment every ~10 s, and those cheap
+  moments showed up as throughput spikes, even above the offered rate for
+  a side that was behind.
 - **Open-loop load:** each batch has a scheduled arrival time from a rising
   rate schedule (default 100k → 15M events/s in 25 s steps, 300 s in total;
   set `SCHEDULE=rate:secs,...` to change it). A book that keeps up sleeps

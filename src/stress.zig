@@ -95,7 +95,13 @@ pub fn main(init: std.process.Init) !void {
     defer for (books) |*b| b.deinit();
     const cursors = try gpa.alloc(usize, n_books);
     defer gpa.free(cursors);
-    @memset(cursors, 0);
+    // Stagger the books (untimed): book b starts b/n of the way into its
+    // cycle. Otherwise all books drain and refill in lockstep, and those
+    // moments (small, cheap books) show up as synchronized throughput spikes.
+    for (books, streams.items, cursors, 0..) |*book, s, *cur, b| {
+        cur.* = s.ops.len * b / n_books;
+        for (s.ops[0..cur.*]) |op| try feed.apply(book, op);
+    }
 
     // --- metrics server ---------------------------------------------------------
     var snap: Snapshot = .{};

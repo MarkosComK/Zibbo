@@ -73,6 +73,15 @@ public final class DxFeedStress {
         OrderBookModel[] models = new OrderBookModel[nBooks];
         for (int i = 0; i < nBooks; i++) models[i] = DxFeedBench.newModel(endpoint.getFeed(), books.get(i).symbol);
         int[] cursors = new int[nBooks];
+        // Stagger the books (untimed), exactly as src/stress.zig does: book b
+        // starts b/n of the way into its cycle, so books don't all drain and
+        // refill in lockstep.
+        DxFeedBench.Publisher preroll = new DxFeedBench.Publisher(pub, 100);
+        for (int b = 0; b < nBooks; b++) {
+            DxFeedBench.Replay r = books.get(b);
+            cursors[b] = (int) ((long) r.n * b / nBooks);
+            preroll.publish(r, 0, cursors[b]);
+        }
         Order[] pool = new Order[BATCH];
         for (int i = 0; i < BATCH; i++) pool[i] = new Order();
         List<Order> list = new ArrayList<>(BATCH);

@@ -17,7 +17,8 @@ PROFILE=zibbo
 export DOCKER_CONTEXT="colima-$PROFILE"
 export DXFEED_LIB="${DXFEED_LIB:-$HOME/Documents/lib}"
 export SCHEDULE="${SCHEDULE:-100000:25,200000:25,300000:25,500000:25,750000:25,1000000:25,2000000:25,3000000:25,5000000:25,7500000:25,10000000:25,15000000:25}"
-COMPOSE=(docker compose -f stress/docker-compose.yml)
+# Standalone docker-compose: the "docker compose" v5 plugin here exits mid-run.
+COMPOSE=(docker-compose -f stress/docker-compose.yml)
 
 if [ "${1:-}" = "down" ]; then
     "${COMPOSE[@]}" down
@@ -53,13 +54,22 @@ total_s=$(python3 -c "import sys; print(int(sum(float(p.split(':')[1]) for p in 
 for img in $("${COMPOSE[@]}" config --images 2>/dev/null); do
     docker image inspect "$img" >/dev/null 2>&1 || docker pull -q "$img"
 done
-echo "Starting Prometheus + Grafana..." >&2
-"${COMPOSE[@]}" up -d prometheus grafana
-"${COMPOSE[@]}" rm -fsv zig java >/dev/null 2>&1 || true
+# Compose sometimes exits non-zero with no message even when everything
+# started, so check the containers instead of trusting its exit code.
+up() {
+    "${COMPOSE[@]}" up -d "$@" || true
+    for svc in "$@"; do
+        [ -n "$("${COMPOSE[@]}" ps -q --status running "$svc")" ] || { echo "$svc failed to start" >&2; exit 1; }
+    done
+}
+
+echo "Starting Prometheus + Grafana (fresh Prometheus = clean charts)..." >&2
+"${COMPOSE[@]}" rm -fsv zig java prometheus >/dev/null 2>&1 || true
+up prometheus grafana
 
 # Both books load their streams, then start on the same wall-clock instant.
 export START_AT=$(( $(date +%s) * 1000 + 30000 ))
-"${COMPOSE[@]}" up -d zig java
+up zig java
 url="http://localhost:3000/d/zibbo-stress?refresh=1s&from=now-6m&to=now"
 echo "Grafana: $url" >&2
 echo "Full screen, for recording: $url&kiosk" >&2
